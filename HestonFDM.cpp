@@ -70,7 +70,23 @@ double HestonFDM_Explicit(
             new_grid[Ns - 1][v] = new_grid[Ns - 2][v] + (grid[Ns-1][v] - grid[Ns-2][v]); // Top boundary
         }
         for (int s = 0; s < Ns; ++s) {
-            new_grid[s][0] = std::max(new_grid[s][1], thePayOff(s * dS)); // v = 0 boundary
+            // v = 0 boundary: the Heston PDE degenerates to
+            //   dU/dt + r S dU/dS + kappa*theta dU/dv - r U = 0
+            // (diffusion vanishes). Solve it with a one-sided second-order
+            // difference in v instead of copying the v = dv value, which
+            // overprices when the variance process visits zero often (Feller violated).
+            if (s > 0 && s < Ns - 1) {
+                double S = s * dS;
+                double U0 = grid[s][0];
+                double dU_dS = (grid[s + 1][0] - grid[s - 1][0]) / (2.0 * dS);
+                double dU_dv = (-3.0 * U0 + 4.0 * grid[s][1] - grid[s][2]) / (2.0 * dv);
+                double cont = U0 + dt * (r * S * dU_dS + kappa * theta * dU_dv - r * U0);
+                new_grid[s][0] = std::max(cont, thePayOff(S));
+            } else if (s == 0) {
+                new_grid[s][0] = new_grid[0][1];
+            } else {
+                new_grid[s][0] = new_grid[Ns - 2][0] + (grid[Ns - 1][0] - grid[Ns - 2][0]);
+            }
             new_grid[s][Nv - 1] = new_grid[s][Nv - 2]; // v = max boundary
         }
 

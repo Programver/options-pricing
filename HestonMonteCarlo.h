@@ -13,5 +13,6 @@ double HestonMonteCarlo(
     double rho,              // Correlation between stock and variance
     double T,                // Time to maturity (in years)
     int numSteps,            // Number of time steps per path (e.g., 252 for daily)
-    int numPaths             // Number of simulated paths (e.g., 100,000)
+    int numPaths,            // Number of simulated paths (e.g., 100,000)
+    double* stdError = nullptr // Optional: receives the standard error of the estimate
 );
