@@ -1,6 +1,11 @@
 # Quantitative Options Pricing Engine
 
-A hybrid **Python + C++** derivatives pricing pipeline. Python pulls a live options chain and calibrates the Heston stochastic volatility model to it; a C++ engine then prices the contract under four independent numerical methods and computes the full risk profile.
+A hybrid **Python + C++** derivatives pricing pipeline. Python pulls a live options chain and calibrates the Heston stochastic volatility model to it; a C++ engine then prices the contract under four independent numerical methods and computes the full risk profile. A **Streamlit web app** puts the whole pipeline behind an interactive dashboard.
+
+```bash
+pip install -r requirements.txt
+streamlit run streamlit_app.py        # compiles the C++ engine on first launch
+```
 
 The accompanying whitepaper — [`Options Pricing Engine.pdf`](Options%20Pricing%20Engine.pdf) — documents the underlying theory and derivations.
 
@@ -17,10 +22,15 @@ The two halves are deliberately separated by responsibility, and communicate thr
 │  • yfinance options chain│                            │  • Black-Scholes-Merton  │
 │  • Semi-analytical Heston│                            │  • CRR Binomial Tree     │
 │  • SLSQP least-squares   │                            │  • Heston Monte Carlo    │
-└──────────────────────────┘                            │  • Heston 2D FDM         │
-                                                        │  • Greeks (FD bumping)   │
-                                                        └──────────────────────────┘
+└────────────┬─────────────┘                            │  • Heston 2D FDM         │
+             │                                          │  • Greeks (FD bumping)   │
+             │        ┌───────────────────────┐         └────────────▲─────────────┘
+             └───────►│  Streamlit front end  │── pricer --json ─────┘
+                      │  streamlit_app.py     │   (all inputs as CLI flags,
+                      └───────────────────────┘    JSON results back)
 ```
+
+The Streamlit app calls the same calibration code in-process and drives the C++ binary through `engine.py`, passing every input on the command line (`pricer --json ...`) so concurrent users never share the parameter file.
 
 Python is used where flexibility matters (data wrangling, optimization). C++ is used where it counts — the FDM solver alone sweeps a 100 × 50 grid across 5,000 time steps, and the Greeks routine re-runs that solver nine times.
 
@@ -57,12 +67,12 @@ Direct solution of the Heston PDE on an `(S, v, t)` grid:
 All derivatives are central differences; the cross-term `∂²U/∂S∂v` uses the four-corner stencil. The grid sweeps backward from the terminal payoff, applying `max(continuation, intrinsic)` at every node — which is what makes this the **American** pricer in the suite. The final price is recovered by bilinear interpolation across the four grid nodes bracketing the true `(S₀, v₀)`.
 
 ### The Greeks
-Central finite-difference bumping around the FDM solver:
+Central finite-difference bumping around the FDM solver (the nine solves run concurrently). The spot bump is never smaller than one grid cell: the price is bilinearly interpolated, so a bump inside a single cell sees a straight line and Gamma would collapse to zero.
 
 | Greek | Bump | Formula |
 |-------|------|---------|
-| Delta | ±1% of S₀ | `(V₊ − V₋) / 2ΔS` |
-| Gamma | ±1% of S₀ | `(V₊ − 2V₀ + V₋) / ΔS²` |
+| Delta | ±max(1% of S₀, one grid cell) | `(V₊ − V₋) / 2ΔS` |
+| Gamma | ±max(1% of S₀, one grid cell) | `(V₊ − 2V₀ + V₋) / ΔS²` |
 | Vega  | ±0.01 on v₀ | `(V₊ − V₋) / 2Δv` — sensitivity to *initial variance*, not constant vol |
 | Theta | −1 day on T | `(V_tomorrow − V_today) / Δt` |
 | Rho   | ±100 bps on r | `(V₊ − V₋) / 2Δr` |
@@ -73,10 +83,12 @@ Central finite-difference bumping around the FDM solver:
 
 | File | Role |
 |------|------|
-| `app.py` | Orchestrator — prompts for a ticker, runs calibration, invokes the C++ binary |
-| `calibrate_heston.py` | Characteristic-function Heston pricer + SLSQP calibration to live market data |
+| `streamlit_app.py` | Web dashboard — calibration, pricing, Greeks, smiles and price profiles |
+| `engine.py` | Python bridge to the C++ engine: compiles on demand, runs `pricer --json`, parses results |
+| `app.py` | Terminal orchestrator — prompts for a ticker, runs calibration, invokes the C++ binary |
+| `calibrate_heston.py` | Characteristic-function Heston pricer, BSM helpers + SLSQP calibration to live market data |
 | `heston_params.txt` | Handoff file: κ, θ, σ, ρ, v₀, S₀, r (one per line) |
-| `main.cpp` | C++ driver — loads parameters, prices across all models, prints the dashboard |
+| `main.cpp` | C++ driver — loads parameters (file and/or CLI flags), prices across all models, prints the dashboard or JSON |
 | `PayOff.{h,cpp}` | Abstract payoff functor; `PayOffCall` / `PayOffPut` derivations |
 | `BlackScholes.{h,cpp}` | Analytical BSM pricing and the normal CDF |
 | `BinomialTree.{h,cpp}` | CRR lattice, European and American |
@@ -100,19 +112,38 @@ cd options-pricing
 **Install Python dependencies**
 
 ```bash
-pip install numpy scipy pandas yfinance
+pip install -r requirements.txt
 ```
 
-**Compile the C++ engine**
+**Launch the web app**
 
 ```bash
-g++ -std=c++11 -O2 main.cpp PayOff.cpp BlackScholes.cpp BinomialTree.cpp \
+streamlit run streamlit_app.py
+```
+
+The app compiles the C++ engine automatically the first time (a C++11 compiler such as `g++` must be on the `PATH`). In the sidebar:
+
+1. **Market model** — either calibrate to a live ticker (pick expiries, strike window, risk-free rate, optional Feller constraint) or type the Heston parameters in by hand.
+2. **Contract** — call/put, strike and days to expiry.
+3. **Engine settings** — Monte Carlo paths/steps, binomial steps, FDM grid, Greeks on/off.
+
+Tabs show the model comparison (with the Monte Carlo confidence interval and the exact European Heston price as a benchmark), Heston vs BSM Greeks, the calibrated implied-volatility smiles per expiry, value-vs-spot and model-smile curves, and the methodology. Results, calibration data and a ready-made `heston_params.txt` can be downloaded.
+
+**Deploy**
+
+* *Streamlit Community Cloud* — point it at `streamlit_app.py`; `requirements.txt` and `packages.txt` (which installs `g++`) are picked up automatically.
+* *Docker* — `docker build -t options-pricing . && docker run -p 8501:8501 options-pricing`
+
+**Compile the C++ engine manually** (for the terminal pipeline)
+
+```bash
+g++ -std=c++11 -O2 -pthread main.cpp PayOff.cpp BlackScholes.cpp BinomialTree.cpp \
     HestonMonteCarlo.cpp HestonFDM.cpp Greeks.cpp -o pricer
 ```
 
-> `-O2` is not optional in practice — the Greeks routine runs the FDM solver nine times over a 100 × 50 × 5,000 grid.
+> `-O2` is not optional in practice — the Greeks routine runs the FDM solver nine times (concurrently) over a 100 × 50 × 5,000 grid.
 
-**Run the pipeline**
+**Run the terminal pipeline**
 
 ```bash
 python app.py
@@ -133,6 +164,14 @@ The two stages also run independently:
 python calibrate_heston.py AAPL   # writes heston_params.txt
 ./pricer                          # reads it
 ```
+
+The engine also accepts every input as a flag and can emit JSON:
+
+```bash
+./pricer --json --type call --strike 400 --days 60 --mc-paths 250000 --ns 200 --nv 100
+```
+
+Flags not given fall back to `heston_params.txt` (model) and the defaults above (contract and grid). Available flags: `--type`, `--strike`, `--days`/`--T`, `--S0`, `--r`, `--kappa`, `--theta`, `--sigma`, `--rho`, `--v0`, `--params`, `--mc-paths`, `--mc-steps`, `--tree-steps`, `--ns`, `--nv`, `--nt`, `--smax-mult`, `--vmax`, `--no-greeks`.
 
 ---
 
@@ -166,12 +205,13 @@ Reading the dashboard: BSM and the binomial tree are fed `σ = √v₀`, so they
 
 ## Numerical Notes and Caveats
 
-- **Feller condition.** The calibrator returns a penalty of `1e6` whenever `2κθ ≤ σ²`, steering the optimizer toward parameter sets where variance stays strictly positive.
-- **Explicit scheme stability.** The FDM solver is explicit, so it is only conditionally stable — `Nt = 5000` is chosen to satisfy that condition on the default grid. Coarsening the time axis without also coarsening `Ns`/`Nv` will diverge.
-- **Risk-free rate is hardcoded** at 4% in `calibrate_heston.py`. Swap in a live Treasury yield for production use.
-- **Expiration selection.** Calibration targets `expirations[2]` (the third listed expiry) as a heuristic for adequate liquidity, rather than the front-month.
+- **Feller condition.** `2κθ ≥ σ²` can be imposed as a smooth SLSQP inequality constraint (`enforce_feller=True`, a checkbox in the app). It is off by default: equity smiles usually need more vol-of-vol than Feller allows, and forcing it pushes θ and σ to their bounds.
+- **Multi-expiry calibration.** By default the calibrator fits the expiries nearest to 1, 2, 3 and 6 months (at least 14 days out) simultaneously. One smile fixes v₀, ρ and σ; the term structure is what separates κ from θ.
+- **Explicit scheme stability.** The FDM solver is explicit, so it is only conditionally stable. The engine raises `Nt` automatically to the stability bound for the chosen grid and maturity, so long-dated contracts no longer diverge.
+- **Risk-free rate.** Defaults to the live 13-week T-bill yield (`^IRX`), falling back to 4% when unavailable.
 - **Monte Carlo is European.** The MC routine evaluates the payoff only at terminal spot; the FDM solver is the one that handles early exercise.
-- **FDM boundary conditions** are deliberately simple (linear extrapolation at `S_max`, Neumann at `v_max`). They are adequate given `S_max = 2·S₀`, but are the first thing to refine for deep-in-the-money contracts.
+- **FDM boundary conditions.** At `v = 0` the solver integrates the degenerate PDE `∂U/∂t + rS·∂U/∂S + κθ·∂U/∂v − rU = 0` with a one-sided difference in `v`; at `S_max` it extrapolates linearly and at `v_max` it uses Neumann. The spot grid is the main source of remaining error: compare a 100 × 50 and a 200 × 100 grid before relying on a price.
+- **No dividends** are modelled.
 
 ---
 

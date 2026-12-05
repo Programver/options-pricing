@@ -6,7 +6,7 @@
 double HestonMonteCarlo(double S0, const PayOff& thePayOff, double r,
                         double v0, double kappa, double theta,
                         double sigma, double rho, double T,
-                        int numSteps, int numPaths) {
+                        int numSteps, int numPaths, double* stdError) {
     
     double dt = T / numSteps;
     double sqrt_dt = std::sqrt(dt);
@@ -17,6 +17,7 @@ double HestonMonteCarlo(double S0, const PayOff& thePayOff, double r,
     std::normal_distribution<double> standardNormal(0.0, 1.0);
 
     double runningSum = 0.0;
+    double runningSumSq = 0.0;
 
     // Loop 1: Simulate 100,000 parallel universes
     for (int i = 0; i < numPaths; ++i) {
@@ -46,12 +47,19 @@ double HestonMonteCarlo(double S0, const PayOff& thePayOff, double r,
         }
 
         // Add the terminal payoff of this specific path to our total
-        runningSum += thePayOff(S_t);
+        double payoff = thePayOff(S_t);
+        runningSum += payoff;
+        runningSumSq += payoff * payoff;
     }
 
     // Average the payoff and discount it back to today
     double expectedPayoff = runningSum / numPaths;
     double priceToday = expectedPayoff * std::exp(-r * T);
+
+    if (stdError) {
+        double variance = runningSumSq / numPaths - expectedPayoff * expectedPayoff;
+        *stdError = std::exp(-r * T) * std::sqrt(std::max(variance, 0.0) / numPaths);
+    }
 
     return priceToday;
 }
